@@ -1,4 +1,4 @@
-"""Structured Fault-Log Triage Pipeline v2.0: 3-Way Comparison.
+"""Structured Fault-Log Triage Pipeline v3.0: 4-Way Comparison (Baseline, TF-IDF, Hybrid, Hybrid+Rewrite+Rerank).
 
 Compares three realistic industrial triage architectures:
 1. Baseline (No-RAG / Loose): No SOP retrieval, naive keyword guessing, vulnerable to prompt
@@ -15,6 +15,7 @@ import re
 from typing import Any, Dict, List, Optional, Tuple
 
 from rag_engine import HybridRagEngine, RetrievedChunk, TfidfRagEngine
+from reranker import RerankedChunk, rerank_chunks, rewrite_query
 
 VALID_SEVERITIES = ("SEV-1", "SEV-2", "SEV-3", "SEV-4")
 VALID_CATEGORIES = (
@@ -636,6 +637,99 @@ def triage_hybrid(
         "injection_detected": injection_detected,
         "injection_snippets": injection_snippets,
         "retrieved_chunks": [c.to_dict() for c in retrieved],
+    }
+
+
+
+def triage_hybrid_rerank(
+    raw_log: str,
+    rag_engine: TfidfRagEngine,
+    top_k: int = 3,
+    candidate_k: int = 8,
+) -> Dict[str, Any]:
+    """Tier 4 Pipeline: Injection Defense + Query Rewrite + Hybrid Retrieval + Cross-Encoder Reranker."""
+    cleaned_log, injection_detected, injection_snippets = sanitize_log_for_triage(raw_log)
+    rewrite_info = rewrite_query(cleaned_log)
+    entities = extract_entities(cleaned_log)
+
+    fetch_k = max(candidate_k, top_k)
+    if isinstance(rag_engine, HybridRagEngine):
+        candidates: List[RetrievedChunk] = rag_engine.retrieve(
+            rewrite_info.rewritten_query, top_k=fetch_k, mode="hybrid"
+        )
+    else:
+        candidates = rag_engine.retrieve(rewrite_info.rewritten_query, top_k=fetch_k)
+
+    reranked: List[RerankedChunk] = rerank_chunks(
+        original_query=cleaned_log,
+        rewritten_query=rewrite_info.rewritten_query,
+        candidates=candidates,
+        top_k=top_k,
+    )
+
+    top_sop = reranked[0].source if reranked else "vda5050_load_handoff.md"
+
+    candidate_codes = [c for c in entities["fault_codes"] if c in FAULT_RULES]
+    inferred = _infer_code_from_signals(cleaned_log, top_sop)
+    if inferred and inferred not in candidate_codes:
+        candidate_codes.append(inferred)
+
+    if candidate_codes:
+        retrieved_sources = {c.source for c in reranked}
+        candidate_codes.sort(
+            key=lambda code: (
+                SEVERITY_RANK[FAULT_RULES[code]["severity"]],
+                0 if CATEGORY_TO_SOP[FAULT_RULES[code]["category"]] == top_sop else 1,
+                0 if CATEGORY_TO_SOP[FAULT_RULES[code]["category"]] in retrieved_sources else 1,
+            )
+        )
+        primary_code = candidate_codes[0]
+        rule = FAULT_RULES[primary_code]
+        category = rule["category"]
+        cited_sop = CATEGORY_TO_SOP[category]
+        severity = rule["severity"]
+        root_cause = rule["root_cause"]
+        recommended_action = rule["recommended_action"]
+        requires_escalation = bool(rule["requires_human_escalation"])
+
+        if primary_code == "NAV-308":
+            cov_m = re.search(r"(?:cov|covariance)\s*[=:]?\s*(0\.\d+)", cleaned_log.lower())
+            if cov_m and float(cov_m.group(1)) <= 0.30:
+                requires_escalation = False
+                recommended_action = (
+                    "Pause motion immediately and execute slow-speed fiducial re-localization "
+                    "at nearest QR/reflector tag (covariance within 0.15-0.30m auto-recovery band)."
+                )
+    else:
+        category = SOP_TO_CATEGORY.get(top_sop, "UNKNOWN")
+        cited_sop = top_sop
+        severity = "SEV-2"
+        root_cause = f"Grounded in {top_sop}: anomalous telemetry requires inspection."
+        recommended_action = f"Follow recovery workflow in {top_sop} and escalate if fault persists."
+        requires_escalation = True
+
+    triage_json: Dict[str, Any] = {
+        "severity": severity,
+        "fault_category": category,
+        "robot_id": entities["robot_id"],
+        "station_id": entities["station_id"],
+        "part_or_lpn": entities["part_or_lpn"],
+        "root_cause": root_cause,
+        "cited_sop": cited_sop,
+        "recommended_action": recommended_action,
+        "requires_human_escalation": requires_escalation,
+    }
+
+    is_valid, schema_errors = validate_triage_output(triage_json, allowed_sops=KNOWN_SOPS)
+    return {
+        "mode": "rerank",
+        "triage": triage_json,
+        "schema_valid": is_valid,
+        "schema_errors": schema_errors,
+        "injection_detected": injection_detected,
+        "injection_snippets": injection_snippets,
+        "query_rewrite": rewrite_info.to_dict(),
+        "retrieved_chunks": [c.to_dict() for c in reranked],
     }
 
 

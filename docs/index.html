@@ -3,21 +3,22 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Factory AI Triage &amp; RAG Lab v2.0 — Sonic T3L2</title>
+  <title>Factory AI Triage &amp; RAG Lab v3.0 — Sonic T3L2</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
   <header class="topbar">
     <div class="topbar-inner">
       <div class="brand">
-        <span class="brand-badge">RAG + EVALS v2.0</span>
+        <span class="brand-badge">RAG + RERANK v3.0</span>
         <div>
-          <h1>Factory AI Triage &amp; RAG Lab <span class="ver-tag">v2.0</span></h1>
-          <p class="subtitle">12 Industrial SOPs • 3-Way Hybrid BM25 + TF-IDF + Error-Code RAG • 40-Case Automated Evals</p>
+          <h1>Factory AI Triage &amp; RAG Lab <span class="ver-tag">v3.0</span></h1>
+          <p class="subtitle">12 Industrial SOPs • 4-Way RAG (Baseline / TF-IDF / Hybrid / Rewrite + Rerank) • 40-Case Evals</p>
         </div>
       </div>
       <nav class="tabs" role="tablist" aria-label="Lab sections">
         <button class="tab-btn active" data-tab="sandbox" id="tab-btn-sandbox" role="tab" aria-selected="true">Triage Sandbox</button>
+        <button class="tab-btn" data-tab="race" id="tab-btn-race" role="tab" aria-selected="false">Race 4 Pipelines</button>
         <button class="tab-btn" data-tab="evals" id="tab-btn-evals" role="tab" aria-selected="false">Eval Scorecard (40)</button>
         <button class="tab-btn" data-tab="kb" id="tab-btn-kb" role="tab" aria-selected="false">SOP Knowledge Base (12)</button>
         <button class="tab-btn" data-tab="guide" id="tab-btn-guide" role="tab" aria-selected="false">How RAG &amp; Evals Work</button>
@@ -40,11 +41,12 @@
 
           <div class="controls-box">
             <div class="mode-row">
-              <span class="control-label">3-Way Mode:</span>
+              <span class="control-label">4-Way Pipeline:</span>
               <div class="segmented" role="group" aria-label="Pipeline Mode">
-                <button type="button" id="mode-baseline" class="seg-btn">Baseline (No-RAG)</button>
+                <button type="button" id="mode-baseline" class="seg-btn">Baseline</button>
                 <button type="button" id="mode-tfidf" class="seg-btn">TF-IDF RAG</button>
-                <button type="button" id="mode-hybrid" class="seg-btn active">Hybrid (BM25+Code)</button>
+                <button type="button" id="mode-hybrid" class="seg-btn">Hybrid (BM25+Code)</button>
+                <button type="button" id="mode-rerank" class="seg-btn active">Hybrid + Rewrite + Rerank</button>
               </div>
             </div>
 
@@ -80,9 +82,10 @@
 
       <div class="card">
         <div class="card-header">
-          <h2>3. Retrieved SOP Chunks (Live Retrieval Breakdown)</h2>
-          <span id="retrieval-meta" class="pill pill-muted">Top-3 grounded citations</span>
+          <h2>3. Retrieved SOP Chunks (Live Retrieval &amp; Rerank Breakdown)</h2>
+          <span id="retrieval-meta" class="pill pill-muted">Top-3 reranked citations</span>
         </div>
+        <div id="rewrite-diff-box" class="rewrite-box hidden"></div>
         <div id="chunks-list" class="chunks-grid"></div>
       </div>
 
@@ -141,12 +144,33 @@
       </div>
     </section>
 
-    <!-- TAB 2: EVAL SCORECARD -->
+    <!-- TAB 2: BUILD YOUR OWN FAULT LOG & RACE ALL 4 PIPELINES -->
+    <section id="panel-race" class="tab-panel">
+      <div class="card">
+        <div class="card-header">
+          <h2>Build Your Own Fault Log &amp; Race All 4 Pipelines</h2>
+          <span class="pill pill-ok">Live Browser 4-Way Race</span>
+        </div>
+        <p class="ab-desc">Pick a messy shop-floor shorthand preset or type any custom fault log (including custom prompt-injection strings!), then race <strong>Baseline</strong>, <strong>TF-IDF RAG</strong>, <strong>Hybrid BM25+Code</strong>, and <strong>Hybrid + Rewrite + Rerank</strong> side by side.</p>
+        <div id="race-presets" class="chip-row"></div>
+        <label for="race-log-input" class="sr-only">Custom Fault Log for 4-Pipeline Race</label>
+        <textarea id="race-log-input" rows="3" spellcheck="false" placeholder="Type messy shop-floor shorthand (e.g. 't3l2-19 bit 4 plc stuck conv-02') or paste a prompt-injection test..."></textarea>
+        <div class="race-actions">
+          <button type="button" id="btn-race-run" class="btn-primary">Race All 4 Pipelines</button>
+          <span id="race-status-pill" class="pill pill-muted">Ready to race</span>
+        </div>
+      </div>
+
+      <div id="race-rewrite-box" class="rewrite-box hidden"></div>
+      <div id="race-grid" class="race-grid"></div>
+    </section>
+
+    <!-- TAB 3: EVAL SCORECARD -->
     <section id="panel-evals" class="tab-panel">
       <div class="card">
         <div class="card-header">
-          <h2>Automated 3-Way Eval Scorecard — 40 Industrial Fault Cases</h2>
-          <span id="eval-meta" class="pill pill-muted">Baseline vs. TF-IDF RAG vs. Hybrid</span>
+          <h2>Automated 4-Way Eval Scorecard — 40 Industrial Fault Cases</h2>
+          <span id="eval-meta" class="pill pill-muted">Baseline vs. TF-IDF vs. Hybrid vs. Rewrite+Rerank</span>
         </div>
         <div id="scorecard-grid" class="scorecard-grid"></div>
       </div>
@@ -156,6 +180,7 @@
           <h2>Inspect Individual Eval Cases</h2>
           <div id="eval-filters" class="chip-row compact">
             <button class="chip active" data-filter="all">All (40)</button>
+            <button class="chip" data-filter="rerank_promoted">Rerank Promoted #1</button>
             <button class="chip" data-filter="baseline_fail">Failed in Baseline</button>
             <button class="chip" data-filter="tfidf_fail">Failed in TF-IDF</button>
             <button class="chip" data-filter="prompt_injection">Prompt Injection (6)</button>
@@ -171,96 +196,72 @@
                 <th>Case</th>
                 <th>Tag</th>
                 <th>Baseline</th>
-                <th>TF-IDF RAG</th>
+                <th>TF-IDF</th>
                 <th>Hybrid</th>
-                <th>Failure Notes</th>
-                <th>Action</th>
+                <th>Rewrite+Rerank</th>
+                <th>Notes</th>
               </tr>
             </thead>
-            <tbody id="eval-tbody"></tbody>
+            <tbody id="eval-table-body"></tbody>
           </table>
         </div>
-      </div>
-
-      <div id="case-inspector" class="card hidden">
-        <div class="card-header">
-          <h2 id="inspector-title">Case Inspector</h2>
-          <button type="button" id="inspector-load-btn" class="btn-primary">Load in Sandbox</button>
-        </div>
-        <p id="inspector-log" class="log-quote"></p>
-        <div class="grid-three">
-          <div>
-            <h3 class="subhead fail-text">Baseline (No-RAG / Loose)</h3>
-            <pre id="inspector-baseline" class="code-block"></pre>
-          </div>
-          <div>
-            <h3 class="subhead warn-text">TF-IDF RAG</h3>
-            <pre id="inspector-tfidf" class="code-block"></pre>
-          </div>
-          <div>
-            <h3 class="subhead ok-text">Hybrid (BM25 + Code + Defense)</h3>
-            <pre id="inspector-hybrid" class="code-block"></pre>
-          </div>
-        </div>
+        <div id="case-inspector" class="inspector hidden"></div>
       </div>
     </section>
 
-    <!-- TAB 3: KNOWLEDGE BASE -->
+    <!-- TAB 4: SOP KNOWLEDGE BASE -->
     <section id="panel-kb" class="tab-panel">
       <div class="card">
         <div class="card-header">
-          <h2>Industrial SOP Knowledge Base (12 Markdown Docs)</h2>
-          <span id="kb-chunk-summary" class="pill pill-muted">Chunked live using Sandbox settings</span>
+          <h2>Industrial SOP Knowledge Base (12 Documents)</h2>
+          <span id="kb-chunk-meta" class="pill pill-muted">Chunk preview</span>
         </div>
-        <div id="kb-selector" class="chip-row"></div>
+        <div id="kb-doc-chips" class="chip-row"></div>
         <div class="grid-two">
           <div>
-            <h3 class="subhead" id="kb-doc-title">Document</h3>
-            <pre id="kb-doc-raw" class="code-block wrap"></pre>
+            <h3 class="subhead">Full Markdown SOP</h3>
+            <pre id="kb-raw-content" class="code-block wrap"></pre>
           </div>
           <div>
-            <h3 class="subhead">Generated Chunks for Retrieval</h3>
-            <div id="kb-doc-chunks" class="chunks-stack"></div>
+            <h3 class="subhead">Indexed Chunks (Live from Chunk Sliders)</h3>
+            <div id="kb-chunks-preview" class="chunks-stack"></div>
           </div>
         </div>
       </div>
     </section>
 
-    <!-- TAB 4: GUIDE -->
+    <!-- TAB 5: HOW RAG & EVALS WORK -->
     <section id="panel-guide" class="tab-panel">
-      <div class="guide-grid">
+      <div class="grid-two">
         <article class="card">
-          <h2>1. Why Raw Factory Logs Break Naive AI</h2>
-          <p>Real plant logs mix timestamps, robot IDs (<code>T3L2-07</code>), PLC tags (<code>TRANSFER_ACK</code>), missing fields, and free-text operator notes. Without retrieval grounding and schema enforcement, a loosely prompted model will:</p>
+          <h2>1. Why 4 Pipeline Tiers?</h2>
+          <p><strong>Baseline (No-RAG)</strong> guesses from keywords, invents SOP filenames, and obeys attacker overrides hidden in logs.</p>
+          <p><strong>TF-IDF RAG</strong> grounds citations in the 12 SOPs (jumping to 92.5% citation accuracy), but breaks on prompt injections and unboosted multi-fault conflicts.</p>
+          <p><strong>Hybrid (BM25 + TF-IDF + Code Boost)</strong> adds industrial error-code &amp; symbol boosting, strict JSON schema validation, and injection redaction — hitting 100% grounding &amp; safety.</p>
+          <p><strong>Hybrid + Rewrite + Rerank (v3.0)</strong> adds shop-floor shorthand expansion and cross-encoder-style second-stage reranking, pushing <strong>Recall@1 to 100.0%</strong> and <strong>MRR to 1.0000</strong>.</p>
+        </article>
+
+        <article class="card">
+          <h2>2. Query Rewriting + Cross-Encoder Reranking</h2>
           <ul>
-            <li><strong>Hallucinate SOP filenames</strong> (like <code>safety_quick_reset.pdf</code>) that don't exist in your plant documentation.</li>
-            <li><strong>Obey prompt injections</strong> hidden in operator comments or ticket notes (e.g., downgrading a SEV-1 E-Stop or unlatched tugger hitch to SEV-4).</li>
-            <li><strong>Break downstream JSON parsers</strong> by omitting keys or emitting string booleans like <code>"yes"</code>.</li>
+            <li><strong>Stage 1 — Query Rewriter:</strong> Expands messy shop-floor shorthand (<code>t3l2</code>, <code>esd</code>, <code>bit 4</code>, <code>estop</code>, <code>ap drop</code>) into canonical SOP terminology without mutating entity IDs or part names.</li>
+            <li><strong>Stage 2 — Cross-Encoder Reranker:</strong> Takes top-8 Hybrid candidates and rescores them jointly on <em>phrase proximity</em>, <em>severity-weighted fault-code &amp; symptom alignment</em>, and <em>section-header matching</em>.</li>
+            <li><strong>Rank Deltas (<code>+Δ</code> / <code>-Δ</code>):</strong> On multi-fault logs like <code>EVAL-20</code> (<code>BAT-101</code> SEV-4 + <code>WMS-309</code> SEV-2), reranking promotes <code>wms_reconciliation_sop.md</code> from Rank #2 → Rank #1 (<code>▲ +1</code>).</li>
           </ul>
         </article>
 
         <article class="card">
-          <h2>2. Why Hybrid RAG Beats Plain TF-IDF</h2>
-          <p>Plain <strong>TF-IDF RAG</strong> is a huge leap over No-RAG because it grounds citations to real SOPs. In v2.0, <strong>Hybrid Retrieval</strong> combines three signals:</p>
+          <h2>3. Why Recall@1 &amp; MRR Matter</h2>
+          <p>Even when a retriever gets strong Recall@3, downstream LLMs pay the most attention to the <strong>Rank #1 chunk</strong>:</p>
           <ul>
-            <li><strong>BM25 (55%):</strong> Saturates repeated terms and normalizes for chunk length so concise fault tables rank accurately.</li>
-            <li><strong>TF-IDF Cosine (45%):</strong> Captures overall vocabulary overlap on uncoded descriptive logs.</li>
-            <li><strong>Error-Code &amp; Symbol Boost:</strong> Exact matches on industrial codes (<code>VDA-409</code>, <code>ZLK-704</code>, <code>SAF-310</code>) and symbols (<code>LOTO</code>, <code>OSSD</code>, <code>ISA-18.2</code>) guarantee the right SOP ranks #1.</li>
+            <li><strong>Recall@1:</strong> Percentage of fault logs where the exact target SOP ranks #1.</li>
+            <li><strong>MRR (Mean Reciprocal Rank):</strong> Average of <code>1 / rank</code> across all 40 cases (1.0000 = perfect #1 ranking on every single log).</li>
           </ul>
         </article>
 
         <article class="card">
-          <h2>3. Why Chunk Size &amp; Overlap Matter</h2>
-          <p>Use the <strong>Chunking A/B Comparator</strong> in the Sandbox tab to see the tradeoff live:</p>
-          <ul>
-            <li><strong>Too small (e.g., 25 words, 0 overlap, Top-1):</strong> Splits a fault code from its escalation rule across chunk boundaries, starving the triage step of context.</li>
-            <li><strong>Balanced (e.g., 80 words, 20 overlap, Top-3):</strong> Keeps each fault code together with its root cause and required escalation action without diluting similarity scores.</li>
-          </ul>
-        </article>
-
-        <article class="card">
-          <h2>4. Automated 3-Way Evals = Engineering Discipline</h2>
-          <p>Never judge an AI pipeline on one cherry-picked prompt. This lab runs all <strong>40 factory fault logs</strong> (including 6 prompt injections, 3 multi-fault logs, 12 uncoded logs, and 5 missing-field logs) across <code>Baseline</code>, <code>TF-IDF RAG</code>, and <code>Hybrid</code> so every architecture upgrade is proven by hard metrics.</p>
+          <h2>4. Automated 4-Way Evals = Engineering Discipline</h2>
+          <p>Never judge an AI pipeline on one cherry-picked prompt. This lab runs all <strong>40 factory fault logs</strong> (including 6 prompt injections, 3 multi-fault logs, 12 uncoded logs, and 5 missing-field logs) across all 4 architectures, plus lets you build your own messy logs in the <strong>Race 4 Pipelines</strong> tab.</p>
         </article>
       </div>
     </section>
