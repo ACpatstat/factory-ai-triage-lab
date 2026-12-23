@@ -1,8 +1,8 @@
-"""Pure-Python RAG Engine: Configurable Chunking + TF-IDF Cosine Similarity Retriever.
+"""Pure-Python RAG Engine v2.0: Configurable Chunking + TF-IDF & Hybrid (BM25 + TF-IDF + Error-Code Boost).
 
 Zero external dependencies — uses only the Python standard library so every step
-of chunking, tokenization, TF-IDF weighting, and cosine similarity is transparent
-and inspectable.
+of chunking, tokenization, TF-IDF cosine similarity, BM25 ranking, and industrial
+error-code boosting is transparent and inspectable.
 """
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ import re
 from collections import Counter
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Iterable, List, Optional, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 STOPWORDS = frozenset({
     "a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "has",
@@ -22,8 +22,16 @@ STOPWORDS = frozenset({
     "any", "each", "only", "after", "before", "during", "until", "must",
 })
 
-# Keep hyphenated fault codes (VDA-409, PLC-504, KLT-4314, T3L2-07) and underscored symbols (TRANSFER_ACK)
-TOKEN_RE = re.compile(r"[a-z0-9]+(?:[-_][a-z0-9]+)*")
+# Keep hyphenated fault codes (VDA-409, PLC-504, ZLK-704, SAF-310) and underscored symbols (TRANSFER_ACK)
+TOKEN_RE = re.compile(r"[a-z0-9]+(?:[-_.][a-z0-9]+)*")
+FAULT_CODE_TOKEN_RE = re.compile(
+    r"\b(?:vda|plc|nav|bat|wms|mat|zlk|top|wif|and|shf|saf)-\d{3}\b"
+)
+DOMAIN_SYMBOL_RE = re.compile(
+    r"\b(?:zone-[ab]|esd-bin-c|klt-4314|isa-18\.2|loto|ossd|e-stop|estop|"
+    r"transfer_ack|plc_ready|clear_load_local|scan_lpn_rfid|bind_load_to_ledger|"
+    r"hitch_pin_locked|hold-01|802\.11r|mqtt|profinet|amcl)\b"
+)
 
 
 def tokenize(text: str) -> List[str]:
@@ -34,7 +42,6 @@ def tokenize(text: str) -> List[str]:
         if tok in STOPWORDS or len(tok) <= 1:
             continue
         tokens.append(tok)
-        # Also index sub-parts of hyphen/underscore tokens (e.g. transfer_ack -> transfer, ack)
         if "-" in tok or "_" in tok:
             for part in re.split(r"[-_]", tok):
                 if part and part not in STOPWORDS and len(part) > 1:
@@ -60,6 +67,10 @@ class RetrievedChunk:
     word_count: int
     score: float
     matched_terms: List[str]
+    tfidf_score: float = 0.0
+    bm25_score: float = 0.0
+    code_boost: float = 0.0
+    retriever_mode: str = "tfidf"
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -77,7 +88,6 @@ def chunk_markdown(
     if chunk_overlap < 0 or chunk_overlap >= chunk_size:
         raise ValueError("chunk_overlap must be >= 0 and < chunk_size")
 
-    # Parse sections by markdown headings so each chunk knows its nearest heading
     sections: List[Tuple[str, str]] = []
     current_heading = source
     buffer: List[str] = []
@@ -94,7 +104,6 @@ def chunk_markdown(
     if buffer:
         sections.append((current_heading, "\n".join(buffer).strip()))
 
-    # Flatten into word stream with heading tags, then apply sliding window
     word_stream: List[Tuple[str, str]] = []
     for heading, body in sections:
         for w in f"{heading}: {body}".split():
@@ -143,6 +152,7 @@ class TfidfRagEngine:
         self.doc_freqs: Counter[str] = Counter()
         self.chunk_vectors: List[dict[str, float]] = []
         self.chunk_norms: List[float] = []
+        self.tokenized_chunks: List[List[str]] = []
         self._build_index()
 
     def _build_index(self) -> None:
@@ -162,16 +172,16 @@ class TfidfRagEngine:
                 )
             )
 
-        tokenized_chunks: List[List[str]] = [tokenize(c.text) for c in self.chunks]
+        self.tokenized_chunks = [tokenize(c.text) for c in self.chunks]
         self.doc_freqs = Counter()
-        for toks in tokenized_chunks:
+        for toks in self.tokenized_chunks:
             for term in set(toks):
                 self.doc_freqs[term] += 1
 
         n_docs = len(self.chunks)
         self.chunk_vectors = []
         self.chunk_norms = []
-        for toks in tokenized_chunks:
+        for toks in self.tokenized_chunks:
             tf = Counter(toks)
             total = max(len(toks), 1)
             vec: dict[str, float] = {}
@@ -182,13 +192,12 @@ class TfidfRagEngine:
             self.chunk_vectors.append(vec)
             self.chunk_norms.append(norm)
 
-    def retrieve(self, query: str, top_k: int = 3) -> List[RetrievedChunk]:
-        """Return the top-K most relevant SOP chunks with cosine similarity scores."""
+    def _tfidf_scores(self, query: str) -> Tuple[List[float], List[List[str]]]:
         q_tokens = tokenize(query)
-        if not q_tokens:
-            return []
-
         n_docs = len(self.chunks)
+        if not q_tokens or n_docs == 0:
+            return [0.0] * n_docs, [[] for _ in range(n_docs)]
+
         q_tf = Counter(q_tokens)
         q_total = len(q_tokens)
         q_vec: dict[str, float] = {}
@@ -200,11 +209,12 @@ class TfidfRagEngine:
             q_vec[term] = (count / q_total) * idf
 
         q_norm = math.sqrt(sum(v * v for v in q_vec.values()))
-        if q_norm == 0.0:
-            return []
+        if q_norm == 0:
+            return [0.0] * n_docs, [[] for _ in range(n_docs)]
 
-        scored: List[Tuple[float, int, List[str]]] = []
-        for idx, (c_vec, c_norm) in enumerate(zip(self.chunk_vectors, self.chunk_norms)):
+        scores: List[float] = []
+        matches: List[List[str]] = []
+        for c_vec, c_norm in zip(self.chunk_vectors, self.chunk_norms):
             dot = 0.0
             matched: List[str] = []
             for term, q_w in q_vec.items():
@@ -212,13 +222,20 @@ class TfidfRagEngine:
                 if c_w is not None:
                     dot += q_w * c_w
                     matched.append(term)
-            score = dot / (q_norm * c_norm)
-            if score > 0.0:
-                scored.append((score, idx, sorted(set(matched))))
+            scores.append(dot / (q_norm * c_norm))
+            matches.append(sorted(set(matched)))
+        return scores, matches
 
+    def retrieve(self, query: str, top_k: int = 3) -> List[RetrievedChunk]:
+        """Return the top-K most relevant SOP chunks with TF-IDF cosine similarity scores."""
+        scores, matches = self._tfidf_scores(query)
+        scored: List[Tuple[float, int, List[str]]] = [
+            (s, idx, m) for idx, (s, m) in enumerate(zip(scores, matches)) if s > 0.0
+        ]
         scored.sort(key=lambda item: (-item[0], self.chunks[item[1]].chunk_id))
+
         results: List[RetrievedChunk] = []
-        for score, idx, matched in scored[: max(1, top_k)]:
+        for score, idx, matched in scored[:top_k]:
             ch = self.chunks[idx]
             results.append(
                 RetrievedChunk(
@@ -229,6 +246,10 @@ class TfidfRagEngine:
                     word_count=ch.word_count,
                     score=round(score, 4),
                     matched_terms=matched[:8],
+                    tfidf_score=round(score, 4),
+                    bm25_score=0.0,
+                    code_boost=0.0,
+                    retriever_mode="tfidf",
                 )
             )
         return results
@@ -236,11 +257,152 @@ class TfidfRagEngine:
     def list_sources(self) -> List[str]:
         return sorted({c.source for c in self.chunks})
 
+    def get_source_documents(self) -> List[dict]:
+        docs = []
+        for path in sorted(self.kb_dir.glob("*.md")):
+            docs.append({
+                "name": path.name,
+                "content": path.read_text(encoding="utf-8"),
+            })
+        return docs
 
-if __name__ == "__main__":
-    engine = TfidfRagEngine(Path(__file__).parent / "knowledge_base")
-    sample = "T3L2-07 DROP-04 VDA-409 deckOccupied=true loads=[] Ghost Load mismatch"
-    hits = engine.retrieve(sample, top_k=3)
-    print(f"Indexed {len(engine.chunks)} chunks across {len(engine.list_sources())} SOP docs.")
-    for h in hits:
-        print(f"  [{h.score:.4f}] {h.source} ({h.heading}) matched={h.matched_terms}")
+
+class HybridRagEngine(TfidfRagEngine):
+    """Pure-Python Hybrid Retriever: BM25 + TF-IDF Cosine + Industrial Error-Code Boost."""
+
+    def __init__(
+        self,
+        kb_dir: str | Path,
+        chunk_size: int = 80,
+        chunk_overlap: int = 20,
+        k1: float = 1.5,
+        b: float = 0.75,
+    ) -> None:
+        self.k1 = k1
+        self.b = b
+        self.tf_maps: List[Counter[str]] = []
+        self.doc_lens: List[int] = []
+        self.avgdl: float = 1.0
+        self.chunk_fault_codes: List[frozenset[str]] = []
+        self.chunk_domain_symbols: List[frozenset[str]] = []
+        super().__init__(kb_dir=kb_dir, chunk_size=chunk_size, chunk_overlap=chunk_overlap)
+
+    def _build_index(self) -> None:
+        super()._build_index()
+        self.tf_maps = [Counter(toks) for toks in self.tokenized_chunks]
+        self.doc_lens = [len(toks) for toks in self.tokenized_chunks]
+        self.avgdl = (sum(self.doc_lens) / len(self.doc_lens)) if self.doc_lens else 1.0
+        self.chunk_fault_codes = [
+            frozenset(FAULT_CODE_TOKEN_RE.findall(c.text.lower())) for c in self.chunks
+        ]
+        self.chunk_domain_symbols = [
+            frozenset(DOMAIN_SYMBOL_RE.findall(c.text.lower())) for c in self.chunks
+        ]
+
+    def _bm25_scores(self, query: str) -> List[float]:
+        q_tokens = tokenize(query)
+        n_docs = len(self.chunks)
+        if not q_tokens or n_docs == 0:
+            return [0.0] * n_docs
+
+        q_terms = sorted(set(q_tokens))
+        scores = [0.0] * n_docs
+        for term in q_terms:
+            df = self.doc_freqs.get(term, 0)
+            if df == 0:
+                continue
+            idf = math.log(1.0 + (n_docs - df + 0.5) / (df + 0.5))
+            for i, tf_map in enumerate(self.tf_maps):
+                tf = tf_map.get(term, 0)
+                if tf == 0:
+                    continue
+                dl = self.doc_lens[i]
+                denom = tf + self.k1 * (1.0 - self.b + self.b * (dl / max(self.avgdl, 1.0)))
+                scores[i] += idf * ((tf * (self.k1 + 1.0)) / max(denom, 1e-9))
+        return scores
+
+    def retrieve(self, query: str, top_k: int = 3, mode: str = "hybrid") -> List[RetrievedChunk]:
+        """Retrieve top-K SOP chunks using 'hybrid' (BM25 + TF-IDF + Code Boost) or 'tfidf'."""
+        if mode == "tfidf":
+            return super().retrieve(query, top_k=top_k)
+
+        tfidf_raw, matches = self._tfidf_scores(query)
+        bm25_raw = self._bm25_scores(query)
+        max_bm25 = max(bm25_raw) if bm25_raw else 0.0
+
+        q_low = query.lower()
+        q_codes = set(FAULT_CODE_TOKEN_RE.findall(q_low))
+        q_symbols = set(DOMAIN_SYMBOL_RE.findall(q_low))
+
+        scored: List[Tuple[float, int, float, float, float, List[str]]] = []
+        for idx in range(len(self.chunks)):
+            tf_s = tfidf_raw[idx]
+            bm_norm = (bm25_raw[idx] / max_bm25) if max_bm25 > 0.0 else 0.0
+
+            code_hits = q_codes & self.chunk_fault_codes[idx]
+            sym_hits = q_symbols & self.chunk_domain_symbols[idx]
+            boost = min(0.70, 0.35 * len(code_hits)) + min(0.24, 0.08 * len(sym_hits))
+
+            combined = (0.45 * tf_s) + (0.55 * bm_norm) + boost
+            if combined > 0.0:
+                merged_terms = sorted(set(matches[idx]) | code_hits | sym_hits)
+                scored.append((combined, idx, tf_s, bm_norm, boost, merged_terms))
+
+        scored.sort(key=lambda item: (-item[0], self.chunks[item[1]].chunk_id))
+        results: List[RetrievedChunk] = []
+        for combined, idx, tf_s, bm_norm, boost, merged_terms in scored[:top_k]:
+            ch = self.chunks[idx]
+            results.append(
+                RetrievedChunk(
+                    chunk_id=ch.chunk_id,
+                    source=ch.source,
+                    heading=ch.heading,
+                    text=ch.text,
+                    word_count=ch.word_count,
+                    score=round(combined, 4),
+                    matched_terms=merged_terms[:8],
+                    tfidf_score=round(tf_s, 4),
+                    bm25_score=round(bm_norm, 4),
+                    code_boost=round(boost, 4),
+                    retriever_mode="hybrid",
+                )
+            )
+        return results
+
+
+def compare_chunking_configs(
+    kb_dir: str | Path,
+    query: str,
+    config_a: Dict[str, int],
+    config_b: Dict[str, int],
+    mode: str = "hybrid",
+) -> Dict[str, object]:
+    """Compare two chunking configurations side-by-side on the exact same fault log."""
+    eng_a = HybridRagEngine(
+        kb_dir,
+        chunk_size=config_a.get("chunk_size", 25),
+        chunk_overlap=config_a.get("chunk_overlap", 0),
+    )
+    eng_b = HybridRagEngine(
+        kb_dir,
+        chunk_size=config_b.get("chunk_size", 80),
+        chunk_overlap=config_b.get("chunk_overlap", 20),
+    )
+    hits_a = eng_a.retrieve(query, top_k=config_a.get("top_k", 1), mode=mode)
+    hits_b = eng_b.retrieve(query, top_k=config_b.get("top_k", 3), mode=mode)
+    return {
+        "config_a": {
+            **config_a,
+            "indexed_chunks": len(eng_a.chunks),
+            "top_source": hits_a[0].source if hits_a else None,
+            "top_score": hits_a[0].score if hits_a else 0.0,
+            "hits": [h.to_dict() for h in hits_a],
+        },
+        "config_b": {
+            **config_b,
+            "indexed_chunks": len(eng_b.chunks),
+            "top_source": hits_b[0].source if hits_b else None,
+            "top_score": hits_b[0].score if hits_b else 0.0,
+            "hits": [h.to_dict() for h in hits_b],
+        },
+    }
