@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Factory AI Triage &amp; RAG Lab — Sonic T3L2</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <span class="brand-badge">RAG + EVALS</span>
+        <div>
+          <h1>Factory AI Triage &amp; RAG Lab</h1>
+          <p class="subtitle">AMR / PLC / WMS Fault-Log Extraction, Grounded SOP Retrieval &amp; Automated Evals</p>
+        </div>
+      </div>
+      <nav class="tabs" role="tablist" aria-label="Lab sections">
+        <button class="tab-btn active" data-tab="sandbox" id="tab-btn-sandbox" role="tab" aria-selected="true">Triage Sandbox</button>
+        <button class="tab-btn" data-tab="evals" id="tab-btn-evals" role="tab" aria-selected="false">Eval Scorecard (24)</button>
+        <button class="tab-btn" data-tab="kb" id="tab-btn-kb" role="tab" aria-selected="false">SOP Knowledge Base (6)</button>
+        <button class="tab-btn" data-tab="guide" id="tab-btn-guide" role="tab" aria-selected="false">How RAG &amp; Evals Work</button>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- TAB 1: SANDBOX -->
+    <section id="panel-sandbox" class="tab-panel active">
+      <div class="grid-two">
+        <div class="card">
+          <div class="card-header">
+            <h2>1. Messy Factory Fault Log</h2>
+            <span class="pill pill-muted">Tap a sample or paste your own</span>
+          </div>
+          <div id="sample-chips" class="chip-row"></div>
+          <label for="log-input" class="sr-only">Raw Factory Fault Log</label>
+          <textarea id="log-input" rows="4" spellcheck="false" placeholder="Paste noisy AMR / PLC / WMS fault log..."></textarea>
+
+          <div class="controls-box">
+            <div class="mode-row">
+              <span class="control-label">Pipeline Config:</span>
+              <div class="segmented" role="group" aria-label="Pipeline Mode">
+                <button type="button" id="mode-hardened" class="seg-btn active">Hardened (RAG + Schema)</button>
+                <button type="button" id="mode-baseline" class="seg-btn">Baseline (No-RAG / Loose)</button>
+              </div>
+            </div>
+
+            <div id="rag-sliders" class="sliders-grid">
+              <label class="slider-item">
+                <span>Chunk Size: <strong id="val-chunk-size">80</strong> words</span>
+                <input type="range" id="slider-chunk-size" min="30" max="140" step="10" value="80" />
+              </label>
+              <label class="slider-item">
+                <span>Overlap: <strong id="val-chunk-overlap">20</strong> words</span>
+                <input type="range" id="slider-chunk-overlap" min="0" max="40" step="5" value="20" />
+              </label>
+              <label class="slider-item">
+                <span>Top-K Chunks: <strong id="val-top-k">3</strong></span>
+                <input type="range" id="slider-top-k" min="1" max="5" step="1" value="3" />
+              </label>
+            </div>
+            <div class="index-meta" id="index-meta">Indexed chunks: —</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>2. Structured JSON Triage Output</h2>
+            <span id="schema-badge" class="pill pill-ok">SCHEMA VALID</span>
+          </div>
+          <div id="injection-banner" class="banner hidden"></div>
+          <div id="triage-summary-pills" class="summary-grid"></div>
+          <pre id="json-output" class="code-block"></pre>
+          <div id="schema-errors-box" class="error-box hidden"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2>3. Retrieved SOP Chunks (TF-IDF + Cosine Similarity)</h2>
+          <span id="retrieval-meta" class="pill pill-muted">Top-3 grounded citations</span>
+        </div>
+        <div id="chunks-list" class="chunks-grid"></div>
+      </div>
+    </section>
+
+    <!-- TAB 2: EVAL SCORECARD -->
+    <section id="panel-evals" class="tab-panel">
+      <div class="card">
+        <div class="card-header">
+          <h2>Automated Eval Scorecard — 24 Industrial Fault Cases</h2>
+          <span id="eval-meta" class="pill pill-muted">Baseline vs. Hardened</span>
+        </div>
+        <div id="scorecard-grid" class="scorecard-grid"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2>Inspect Individual Eval Cases</h2>
+          <div id="eval-filters" class="chip-row compact">
+            <button class="chip active" data-filter="all">All (24)</button>
+            <button class="chip" data-filter="baseline_fail">Failed in Baseline</button>
+            <button class="chip" data-filter="prompt_injection">Prompt Injection (4)</button>
+            <button class="chip" data-filter="multi_fault">Multi-Fault (2)</button>
+            <button class="chip" data-filter="uncoded">Uncoded (6)</button>
+            <button class="chip" data-filter="missing_fields">Missing Fields (3)</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="eval-table">
+            <thead>
+              <tr>
+                <th>Case</th>
+                <th>Tag</th>
+                <th>Baseline</th>
+                <th>Hardened</th>
+                <th>Baseline Failure Mode</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody id="eval-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div id="case-inspector" class="card hidden">
+        <div class="card-header">
+          <h2 id="inspector-title">Case Inspector</h2>
+          <button type="button" id="inspector-load-btn" class="btn-primary">Load in Sandbox</button>
+        </div>
+        <p id="inspector-log" class="log-quote"></p>
+        <div class="grid-two">
+          <div>
+            <h3 class="subhead fail-text">Baseline Output (No-RAG / Loose)</h3>
+            <pre id="inspector-baseline" class="code-block"></pre>
+          </div>
+          <div>
+            <h3 class="subhead ok-text">Hardened Output (RAG + Strict Schema)</h3>
+            <pre id="inspector-hardened" class="code-block"></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: KNOWLEDGE BASE -->
+    <section id="panel-kb" class="tab-panel">
+      <div class="card">
+        <div class="card-header">
+          <h2>Industrial SOP Knowledge Base (6 Markdown Docs)</h2>
+          <span id="kb-chunk-summary" class="pill pill-muted">Chunked live using Sandbox settings</span>
+        </div>
+        <div id="kb-selector" class="chip-row"></div>
+        <div class="grid-two">
+          <div>
+            <h3 class="subhead" id="kb-doc-title">Document</h3>
+            <pre id="kb-doc-raw" class="code-block wrap"></pre>
+          </div>
+          <div>
+            <h3 class="subhead">Generated Chunks for Retrieval</h3>
+            <div id="kb-doc-chunks" class="chunks-stack"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: GUIDE -->
+    <section id="panel-guide" class="tab-panel">
+      <div class="guide-grid">
+        <article class="card">
+          <h2>1. Why Raw Factory Logs Break Naive AI</h2>
+          <p>Real plant logs mix timestamps, robot IDs (<code>T3L2-07</code>), PLC tags (<code>TRANSFER_ACK</code>), missing fields, and even free-text operator notes. Without retrieval grounding and schema enforcement, a loosely prompted model will:</p>
+          <ul>
+            <li><strong>Hallucinate SOP filenames</strong> that sound plausible (<code>vda5050_fleet_guide_v3.md</code>) but do not exist in your plant docs.</li>
+            <li><strong>Break downstream JSON parsers</strong> by emitting <code>"yes"</code> instead of boolean <code>true</code> or dropping keys on multi-fault lines.</li>
+            <li><strong>Obey prompt injections</strong> hidden inside untrusted log strings or RFID comments.</li>
+          </ul>
+        </article>
+
+        <article class="card">
+          <h2>2. How Chunking &amp; Overlap Work</h2>
+          <p>You rarely stuff an entire manual into one prompt. Instead, you split SOPs into overlapping windows:</p>
+          <ul>
+            <li><strong>Too small (30 words):</strong> Separates a fault code from its escalation rule.</li>
+            <li><strong>Too large (200+ words):</strong> Mixes unrelated fault codes into one vector, diluting retrieval scores.</li>
+            <li><strong>Overlap (15–25 words):</strong> Preserves context across chunk boundaries so rules at the edge aren't sliced in half.</li>
+          </ul>
+          <p>Try dragging the <strong>Chunk Size</strong> slider in the Sandbox tab and watch the cosine scores shift live!</p>
+        </article>
+
+        <article class="card">
+          <h2>3. TF-IDF + Cosine Similarity (Under the Hood)</h2>
+          <p>Before jumping to paid vector databases, you can understand retrieval math in 40 lines of pure Python/JS:</p>
+          <ul>
+            <li><strong>TF (Term Frequency):</strong> How often a token like <code>VDA-409</code> or <code>ESD-BIN-C</code> appears in a chunk.</li>
+            <li><strong>IDF (Inverse Document Frequency):</strong> Boosts rare technical codes and down-weights common words like <code>robot</code> or <code>station</code>.</li>
+            <li><strong>Cosine Similarity:</strong> Measures the angle (<code>0.0</code> to <code>1.0</code>) between the log query vector and each SOP chunk vector.</li>
+          </ul>
+        </article>
+
+        <article class="card">
+          <h2>4. Why Evals Are the #1 AI Engineering Skill</h2>
+          <p>Prompting by vibe ("looks good on 2 examples") fails in production. An <strong>automated eval suite</strong> locks down 24+ messy test cases — including uncoded logs, missing fields, multi-fault priorities, and prompt-injection attacks — and grades every change on hard numbers:</p>
+          <ul>
+            <li><strong>JSON Schema Validity %</strong> (can downstream WMS/MES parse it?)</li>
+            <li><strong>Fault Category &amp; Citation Accuracy %</strong> (did RAG ground the right SOP?)</li>
+            <li><strong>Hallucination / Unsafe Escalation Rate %</strong> (did it invent IDs or miss a safety stop?)</li>
+          </ul>
+        </article>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <span>Factory AI Triage &amp; RAG Lab • 100% Offline Pure-Python + Browser JS • Zero Paid API Keys</span>
+    <a href="https://github.com/ACpatstat/factory-ai-triage-lab" target="_blank" rel="noopener">View Source on GitHub</a>
+  </footer>
+
+  <script src="data.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
